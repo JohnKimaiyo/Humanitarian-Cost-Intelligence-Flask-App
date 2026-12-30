@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HCIP dashboard</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.4 "Segoe UI",system-ui,sans-serif;background:#eef1f2;color:#252f33}
+header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px 16px;background:#123f46;color:#fff}
+h1{font-size:19px;margin:0 auto 0 0}
+button,select{font:inherit;padding:7px 12px;border:1px solid #b9c6c9;border-radius:4px;background:#fff;color:#252f33;cursor:pointer}
+button.on{background:#12b5a5;border-color:#12b5a5;color:#fff;font-weight:600}
+#status{padding:8px 16px}
+#kpis,#grid{display:grid;gap:10px;padding:0 16px 10px}
+#kpis{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
+#grid{grid-template-columns:repeat(6,1fr)}
+.card{background:#fff;border:1px solid #dde3e5;padding:12px;min-width:0}
+.card h2{font-size:14px;margin:0 0 6px}
+.kpi b{display:block;font-size:30px;font-weight:300}
+.w2{grid-column:span 2}.w3{grid-column:span 3}
+.plot{position:relative;height:250px}
+.note{font-size:12px;color:#5d6b70}
+.card button{font-size:12px;padding:2px 8px;margin:6px 6px 0 0}
+@media(max-width:900px){.w2,.w3{grid-column:span 6}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Humanitarian Cost Intelligence</h1>
+  <button id="stats" class="on">Statistical analysis</button>
+  <button id="ml">Machine learning</button>
+  <select id="fcol" aria-label="Filter column"></select>
+  <select id="fval" aria-label="Filter value"></select>
+  <button id="pick">Upload data</button>
+  <button id="reset">Reset</button>
+  <input type="file" id="file" accept=".csv,.xlsx,.xls" hidden>
+</header>
+<div id="status" aria-live="polite">Upload a CSV or Excel file to build your dashboard.</div>
+<section id="kpis"></section>
+<section id="grid"></section>
+<script>
+const $ = id => document.getElementById(id);
+const COLORS = ["#12b5a5","#37474f","#f2c80f","#fd625e","#5f6b6d","#8ad4eb","#a66999","#fe9666"];
+let opt, mode = "stats", run = 0;
+
+function el(tag, text, parent, cls){
+  const e = document.createElement(tag);
+  if (text != null) e.textContent = text;
+  if (cls) e.className = cls;
+  if (parent) parent.appendChild(e);
+  return e;
+}
+async function api(url, body){
+  const init = body instanceof FormData ? {method:"POST", body}
+    : body && {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)};
+  const r = await fetch(url, init), j = await r.json();
+  if (!r.ok) throw new Error(j.error);
+  return j;
+}
+const filters = () => $("fcol").value ? {[$("fcol").value]:$("fval").value} : {};
+const query = q => api("/api/query", {agg:"sum", filters:filters(), ...q});
+const fill = (id, items, blank) =>
+  $(id).replaceChildren(new Option(blank, ""), ...items.map(v => new Option(v, v)));
+const pick = (list, wanted, i = 0) => list.includes(wanted) ? wanted : list[i % list.length];
+const nice = s => s.replace(/_/g, " ");
+
+function panels(){
+  const nums = opt.numeric, cats = opt.categorical.filter(c => c !== "Year" && !/id$/i.test(c));
+  const spend = pick(nums, "Actual_Expenditure_USD"), people = pick(nums, "Actual_Participants", 1);
+  const country = pick(cats, "Country"), donor = pick(cats, "Donor", 1), kind = pick(cats, "Intervention", 2);
+  const ratio = name => opt.ratios.includes(name) ? name : spend;
+  if (mode === "ml") return [
+    [`What drives ${nice(pick(nums, "Successful_Outcomes", 1))}`, 3, {task:"predict", target:pick(nums, "Successful_Outcomes", 1)}],
+    [`What drives ${nice(spend)}`, 3, {task:"predict", target:spend}],
+    ["Clusters of similar records", 3, {task:"cluster", target:spend}],
+    ["Unusual records", 3, {task:"anomaly", target:spend}],
+    ["Spending forecast", 3, {task:"forecast", target:spend}],
+    ["Participant forecast", 3, {task:"forecast", target:people}]];
+  return [
+    [`${nice(spend)} by ${country}`, 3, {task:"group", target:spend, group:country}, "bar"],
+    [`Spending share by ${donor}`, 3, {task:"group", target:spend, group:donor}, "pie"],
+    ["Trend by year", 2, {task:"trend", target:spend}],
+    [`Participants by ${kind}`, 2, {task:"group", target:people, group:kind}, "doughnut"],
+    [`Cost per outcome by ${kind}`, 2, {task:"group", target:ratio("Cost per outcome"), group:kind}],
+    [`Budget utilization by ${country}`, 3, {task:"group", target:ratio("Budget utilization"), group:country}],
+    [`Spread of ${nice(spend)}`, 3, {task:"distribution", target:spend}]];
+}
+
+async function kpis(id){
+  const r = await query({task:"summary"});
+  if (id !== run) return;
+  const c = r.table.columns, total = {};
+  r.table.data.forEach(row => total[row[0]] = row[c.indexOf("count")] * row[c.indexOf("mean")]);
+  const fmt = v => new Intl.NumberFormat("en", {notation:"compact", maximumFractionDigits:1}).format(v);
+  const cards = [["Records", r.text.split(" ")[0]]];
+  opt.numeric.slice(0, 4).forEach(n => cards.push([`Total ${nice(n)}`, fmt(total[n])]));
+  if (total.Actual_Participants)
+    cards.push(["Cost per beneficiary (USD)", fmt(total.Actual_Expenditure_USD / total.Actual_Participants)]);
+  $("kpis").replaceChildren();
+  cards.filter(k => k[1] !== "NaN").forEach(([name, value]) => {
+    const d = el("div", null, $("kpis"), "card kpi"); el("span", name, d); el("b", value, d);
+  });
+}
+
+function draw(card, r, want){
+  const c = r.chart;
+  if (!c) return;
+  const positive = c.data.datasets[0].data.every(v => typeof v !== "number" || v >= 0);
+  const type = want && positive && /^sum of /.test(r.title) ? want : c.type;
+  const round = type === "pie" || type === "doughnut";
+  c.data.datasets.forEach((s, i) => {
+    s.backgroundColor = round ? COLORS : COLORS[i % COLORS.length];
+    s.borderColor = round ? "#fff" : COLORS[i % COLORS.length];
+  });
+  const box = el("div", null, card, "plot");
+  new Chart(el("canvas", null, box), {type, data:c.data, options:{maintainAspectRatio:false,
+    plugins:{legend:{display:round || c.data.datasets.length > 1, position:round ? "right" : "top"}},
+    scales:type === "scatter" ? {x:{type:"linear"}} : {}}});
+}
+
+async function save(fmt, r, canvas){
+  try {
+    const res = await fetch(`/api/export/${fmt}`, {method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({title:r.title, text:r.text, table:r.table, image:canvas?.toDataURL()})});
+    if (!res.ok) throw new Error((await res.json()).error);
+    const a = el("a");
+    a.href = URL.createObjectURL(await res.blob());
+    a.download = `${r.title}.${fmt}`;
+    a.click();
+  } catch (e) { $("status").textContent = e.message; }
+}
+
+function clearBoard(){
+  document.querySelectorAll("canvas").forEach(c => Chart.getChart(c)?.destroy());
+  $("grid").replaceChildren();
+}
+
+async function render(){
+  if (!opt || !opt.numeric.length) return;
+  const id = ++run;
+  clearBoard();
+  $("status").textContent = "Building dashboard…";
+  try { await kpis(id); } catch (e) { $("kpis").replaceChildren(); $("status").textContent = e.message; return; }
+  for (const [title, width, q, want] of panels()) {
+    if (id !== run) return;
+    const card = el("div", null, $("grid"), `card w${width}`);
+    el("h2", title, card);
+    const wait = el("p", "Loading…", card, "note");
+    try {
+      const r = await query(q);
+      if (id !== run) return;
+      wait.textContent = r.text;
+      draw(card, r, want);
+      for (const [fmt, name] of [["xlsx", "Excel"], ["pdf", "PDF"]])
+        el("button", name, card).onclick = () => save(fmt, r, card.querySelector("canvas"));
+    } catch (e) { wait.textContent = e.message; }
+  }
+  $("status").textContent = "";
+}
+
+function setOptions(o){
+  opt = o;
+  fill("fcol", o.categorical, "No filter");
+  fill("fval", [], "All");
+  if (!o.numeric.length) $("status").textContent = "No numeric columns found in this file.";
+}
+function setMode(m){
+  mode = m;
+  $("stats").classList.toggle("on", m === "stats");
+  $("ml").classList.toggle("on", m === "ml");
+  render();
+}
+$("stats").onclick = () => setMode("stats");
+$("ml").onclick = () => setMode("ml");
+$("pick").onclick = () => $("file").click();
+$("fcol").onchange = () => { fill("fval", opt?.values[$("fcol").value] || [], "All"); if (!$("fcol").value) render(); };
+$("fval").onchange = render;
+$("reset").onclick = () => { if (opt) { setOptions(opt); setMode("stats"); } };
+$("file").onchange = async () => {
+  const body = new FormData(); body.append("file", $("file").files[0]);
+  $("file").value = "";
+  $("status").textContent = "Cleaning your file…";
+  try {
+    const r = await api("/api/upload", body);
+    setOptions(r.options);
+    await render();
+    if (r.notes.length) $("status").textContent = "Data notes: " + r.notes.join(" ");
+  } catch (e) { $("status").textContent = e.message; }
+};
+api("/api/options").then(r => { setOptions(r.options); render(); }).catch(() => {});
+</script>
+</body>
+</html>

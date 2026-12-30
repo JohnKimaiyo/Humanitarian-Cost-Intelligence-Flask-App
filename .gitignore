@@ -1,0 +1,14 @@
+venv/
+__pycache__/
+*.pyc
+.env
+uploads/*
+!uploads/.gitkeep
+data/raw/
+data/processed/
+data/external/
+data/metadata.json
+exports/excel/*
+exports/reports/*
+!exports/excel/.gitkeep
+!exports/reports/.gitkeep
