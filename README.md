@@ -61,10 +61,7 @@ Forecasts need at least 3 years of data, and prediction needs at least 20 rows.
 └── templates/
     └── index.html
 ```
+Create by John Kimaiyo
 
-## Limitations
+Video Demo : https://youtu.be/4vCugJHFaqQ
 
-- One shared dataset at a time, with no user accounts
-- Machine learning results are indicative. They show association, not cause.
-- Do not expose the app publicly without password protection
-- Never commit real programme data to this repository
